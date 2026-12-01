@@ -30,8 +30,9 @@ cargo test -p tpl-policy -p tpl-voice
 cargo test --release -p tpl-voice -- --include-ignored   # DeepFilterNet only builds its graph in release
 ```
 
-CI runs all of these on every push and pull request (`.github/workflows/test.yml`), and `build.yml` builds the
-phone server, the phone's voice chain and the Windows installer from a clean checkout. Building the real app
+On a pull request CI runs the Linux ones (`.github/workflows/test.yml`) and `build.yml` builds the phone server
+and the phone's voice chain. The Windows tests and the Windows installer, which cost twice the Actions minutes,
+run on `main`, on tags and by hand (Actions tab, Run workflow, on any branch). Building the real app
 yourself needs the full toolchain under "Build from source" in the README.
 
 ## Releasing

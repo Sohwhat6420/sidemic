@@ -2,6 +2,8 @@ name: build
 # Builds what the installer ships, from a clean checkout: the phone server (dex jar), the phone's voice chain
 # (arm64 .so) and the Windows installer. On a version tag it also opens a DRAFT release with the installer and its
 # SHA-256 attached; a maintainer reads it and publishes it by hand. Nothing here publishes anything.
+# Actions minutes: pull requests build only the phone files (Linux); the Windows installer is built on main, on
+# tags and by hand (Actions tab > build > Run workflow, on any branch), as test.yml does for its Windows job.
 on:
   push:
     branches: [main]
@@ -77,6 +79,7 @@ jobs:
 
   installer:
     name: Windows installer
+    if: github.event_name != 'pull_request'
     needs: [versions, phone]
     runs-on: windows-latest
     timeout-minutes: 60
