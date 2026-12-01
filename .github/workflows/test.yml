@@ -1,10 +1,39 @@
 name: test
-on: [push, pull_request, workflow_dispatch]
+
+# Actions minutes: Windows runners are billed at twice the Linux rate. Pull requests run Linux jobs only (the pure
+# policy crate, the session handshake and the voice chain); the full Windows test runs on pushes to main and by hand
+# (Actions tab > test > Run workflow, on any branch). Changes that touch only docs or images skip CI.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**", "**.png", "**.jpg", "**.jpeg", "**.gif", "**.svg", "**.webp"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**", "**.png", "**.jpg", "**.jpeg", "**.gif", "**.svg", "**.webp"]
+  workflow_dispatch:
+
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  policy-linux:
+    # tpl-policy (crates/policy) has no platform code, so its smart auto scenarios run on Linux.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Smart auto scenarios
+        run: cargo test -p tpl-policy
+
   test:
     name: Smart auto, desktop and handshake (Windows)
+    if: github.event_name != 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 40
     steps:

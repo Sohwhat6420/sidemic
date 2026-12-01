@@ -38,8 +38,10 @@ the PC's half against them over a loopback socket:
 cargo test -p tpl-auth
 ```
 
-CI runs all of these on every push and pull request (`.github/workflows/test.yml`), and `build.yml` builds the
-phone server, the phone's voice chain and the Windows installer from a clean checkout. Building the real app
+On a pull request CI runs the Linux ones, the handshake suite included (`.github/workflows/test.yml`), and
+`build.yml` builds the phone server and the phone's voice chain. The Windows tests and the Windows installer,
+which cost twice the Actions minutes, run on `main`, on tags and by hand (Actions tab, Run workflow, on any
+branch). Building the real app
 yourself needs the full toolchain under "Build from source" in the README.
 
 ## Releasing
