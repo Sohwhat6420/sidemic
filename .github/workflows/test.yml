@@ -1,8 +1,8 @@
 name: test
 
 # Actions minutes: Windows runners are billed at twice the Linux rate. Pull requests run Linux jobs only (the pure
-# policy crate and the voice chain); the full Windows test runs on pushes to main and by hand (Actions tab > test >
-# Run workflow, on any branch). Changes that touch only docs or images skip CI.
+# policy crate, the session handshake and the voice chain); the full Windows test runs on pushes to main and by hand
+# (Actions tab > test > Run workflow, on any branch). Changes that touch only docs or images skip CI.
 on:
   push:
     branches: [main]
@@ -32,7 +32,7 @@ jobs:
         run: cargo test -p tpl-policy
 
   test:
-    name: Smart auto and desktop (Windows)
+    name: Smart auto, desktop and handshake (Windows)
     if: github.event_name != 'pull_request'
     runs-on: windows-latest
     timeout-minutes: 40
@@ -40,13 +40,35 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # The handshake tests compile the phone's Java with plain javac (no Android SDK) and run it.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
       # The Tauri build script checks that the bundled phone files exist. The tests don't use them, and building the
       # real ones needs the Android SDK, so CI puts empty stand-ins where they go.
       - name: Stand-in phone artefacts
         shell: bash
         run: mkdir -p phone-server/out && touch phone-server/out/tpl-server.jar phone-server/out/libtpl_voice_jni.so
-      - name: Smart auto scenarios and desktop unit tests
-        run: cargo test -p tpl-policy -p tpl-desktop
+      - name: Smart auto scenarios, desktop unit tests and the session handshake
+        run: cargo test -p tpl-policy -p tpl-desktop -p tpl-auth
+
+  handshake:
+    name: Session handshake, PC against the phone's Java (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: handshake
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: A connection without the session key is refused
+        run: cargo test -p tpl-auth
 
   voice:
     name: Voice chain (Linux)
