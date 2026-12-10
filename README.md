@@ -178,7 +178,9 @@ flowchart LR
 1. Turn on **Developer options**: <kbd>Settings</kbd> → <kbd>About phone</kbd> → <kbd>Software information</kbd>
    → tap <kbd>Build number</kbd> seven times.
 2. Turn on <kbd>Developer options</kbd> → <kbd>Wireless debugging</kbd>, and add its Quick Settings tile.
-3. Pair once with `adb pair` (Developer options shows the code), and tick **Always allow on this network**.
+3. Pair once: in Sidemic, <kbd>Connection</kbd> → **Pair a phone** → **Show code**, then on the phone
+   <kbd>Wireless debugging</kbd> → <kbd>Pair device with QR code</kbd> and scan it. Tick **Always allow on this network**.
+   (`adb pair` with the six-digit code still works too.)
 4. Samsung phones: turn off **Auto Blocker**, and turn on **Disable adb authorisation timeout**.
 5. Xiaomi, Redmi and POCO phones: also turn on <kbd>Developer options</kbd> → **USB debugging (Security settings)**.
    HyperOS may ask for a SIM card and a Mi account the first time you turn it on.
@@ -311,6 +313,12 @@ the limiter's 2 ms), the network jitter buffer, up to 10 ms of echo-cancelling f
 cable. The jitter buffer is the big one: its median was 67 ms with the phone's screen on and 230 ms with it off,
 because Wi-Fi power saving delivers the audio in bursts. Keep the phone's screen on, or plugged in, for the
 shortest delay.
+
+Since v0.2 the PC steers that queue's low point to 20 ms: it reads up to 0.5 % faster or slower by resampling,
+so the two clocks can't drift it, and drops near-silent gaps between words to catch up after a long burst
+(`crates/playout`). Replaying the recorded POCO arrivals, the screen-on median falls from 60 to 41 ms with no gaps
+(the old playout came up 50 ms short); screen off, from 392 to 209 ms. These are replays, not yet a measurement on a
+phone; the table above is from before.
 
 The PC side once used ~800 MB and a whole core. [docs/efficiency.md](docs/efficiency.md) shows how that was found
 and fixed, one API call at a time.
