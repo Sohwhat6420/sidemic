@@ -4711,11 +4711,16 @@ dependencies = [
  "tauri-plugin-single-instance",
  "tokio",
  "tpl-auth",
+ "tpl-playout",
  "tpl-policy",
  "tpl-voice",
  "windows",
  "windows-registry",
 ]
+
+[[package]]
+name = "tpl-playout"
+version = "0.1.0"
 
 [[package]]
 name = "tpl-policy"

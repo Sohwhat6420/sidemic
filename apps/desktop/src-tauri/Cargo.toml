@@ -25,6 +25,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "time", "net"] }
 tpl-policy = { path = "../../../crates/policy" }
 # The per-session key and handshake on the phone server's mic and control sockets.
 tpl-auth = { path = "../../../crates/auth" }
+tpl-playout = { path = "../../../crates/playout" }
 # WebRTC's AEC3 echo canceller, ported to Rust (MIT OR BSD-3-Clause): takes the speakers out of the phone mic.
 aec3 = { version = "=0.4.0", default-features = false }
 # Reads our own HKCU Run value as UTF-16 (the version auto-launch already pulls in).
