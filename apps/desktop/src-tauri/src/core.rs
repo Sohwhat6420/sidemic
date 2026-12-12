@@ -601,6 +601,8 @@ impl Core {
             let _ = self.a2dp_tx.send(A2dpCmd::Retry); // don't make him wait out an old backoff
         }
         match action {
+            "pair_start" => crate::pairing::start(ADB.get()),
+            "pair_cancel" => crate::pairing::cancel(),
             "use_phone" => {
                 if let Some(id) = arg {
                     *PICK.lock().unwrap() = Some(id.to_owned());
@@ -916,6 +918,7 @@ impl Core {
             })),
             "decisions": decisions,
             "rules": rules,
+            "pairing": crate::pairing::view(),
         });
         let text = state.to_string();
         if text != self.last_json {
