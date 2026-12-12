@@ -63,4 +63,6 @@ features = [
     "Media_Control",
     "UI",
     "UI_ViewManagement",
+    "UI_Notifications",
+    "Data_Xml_Dom",
 ]

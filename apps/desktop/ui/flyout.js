@@ -54,21 +54,29 @@ start((s) => {
   if (s.mic.no_cable) {
     lines.push(line("info_20_regular", "VB-CABLE isn't available",
       "Apps hear nothing until it is. Install VB-CABLE from vb-audio.com/Cable, or turn CABLE Input back on in Sound settings"));
+  } else if (s.mic.default_mic_wrong) {
+    lines.push(line("info_20_regular", `Apps hear ${esc(s.mic.default_mic)}`,
+      "Windows' default mic isn't CABLE Output (Sidemic)",
+      `<span class="link" data-act="fix_default_mic">Fix default mic</span>`));
   }
   if (s.paused) {
     lines.push(line("pause_20_regular", "Paused",
       "Your laptop mic is used, phone audio stays on the phone, and nothing moves by itself",
       `<span class="link" data-act="toggle_pause">Resume</span>`));
   } else if (s.connected && s.mic.live === "off" && !s.audio.playing && !s.mic.no_cable) {
-    lines.push(line("checkmark_circle_16_filled", "Ready, nothing to do",
-      s.smart_auto
-        ? "The phone mic turns on when an app listens. Phone media moves to the speaker while the laptop is quiet."
-        : "The phone mic turns on when an app listens. Smart auto is off, so phone audio stays where you put it."));
+    const hearNote = s.mic.default_mic_wrong
+      ? "Set Windows' default mic to CABLE Output so apps hear your phone."
+      : s.smart_auto
+        ? "Apps are set to hear Sidemic. The phone mic turns on when an app listens."
+        : "Apps are set to hear Sidemic. Smart auto is off, so phone audio stays where you put it.";
+    lines.push(line("checkmark_circle_16_filled", "Ready, nothing to do", hearNote));
   }
   if (s.mic.live !== "off") {
-    const who = s.mic.app ? `${esc(s.mic.app)} is using` : "Apps are using";
-    lines.push(`<div class="line">${icon("person_voice_20_regular")}<div class="txt">${who} your ${s.mic.live === "phone" ? "phone" : "laptop"} mic` +
-      `<div class="muted">${s.mic.live === "phone" ? "Voice cleaned on the phone" : esc(s.mic.why || "Phone not reachable")}</div></div></div>`);
+    const who = s.mic.app ? `${esc(s.mic.app)} is` : "Apps are";
+    const source = s.mic.live === "phone" ? "your phone mic" : "your laptop mic";
+    const why = s.mic.why || (s.mic.live === "phone" ? "Voice cleaned on the phone" : "Phone not reachable");
+    lines.push(`<div class="line">${icon("person_voice_20_regular")}<div class="txt">${who} hearing ${source}` +
+      `<div class="muted">${esc(why)}</div></div></div>`);
   }
   if (s.audio.playing) {
     const where = s.audio.on_speaker ? `on the ${esc(s.audio.speaker_short || "speaker")}` : "on the phone";

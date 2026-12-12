@@ -288,6 +288,30 @@ fn unload_idle_flyout(app: AppHandle) {
         .expect("unload thread");
 }
 
+/// Which mic source the tray icon represents.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TraySource {
+    Phone,
+    Laptop,
+    Off,
+    Paused,
+}
+
+pub fn set_tray_icon(app: &AppHandle, source: TraySource) {
+    let bytes: &'static [u8] = match source {
+        TraySource::Phone => include_bytes!("../icons/tray-phone.png"),
+        TraySource::Laptop => include_bytes!("../icons/tray-laptop.png"),
+        TraySource::Off => include_bytes!("../icons/tray-off.png"),
+        TraySource::Paused => include_bytes!("../icons/tray-paused.png"),
+    };
+    let app2 = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let (Some(t), Ok(img)) = (app2.tray_by_id("tray"), Image::from_bytes(bytes)) {
+            let _ = t.set_icon(Some(img));
+        }
+    });
+}
+
 // The core calls these two from its own thread. They are posted to the UI thread rather than waited on, so the
 // switching core keeps running even if the UI thread is ever stuck (16 Oct: it was, and the core stalled with it).
 pub fn set_tray_tooltip(app: &AppHandle, text: &str) {
@@ -458,7 +482,7 @@ fn main() {
             let paused = app.state::<core::Handle>().snapshot.lock().unwrap()["paused"].as_bool() == Some(true);
             set_pause_label(app.handle(), paused);
             TrayIconBuilder::with_id("tray")
-                .icon(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
+                .icon(Image::from_bytes(include_bytes!("../icons/tray-off.png"))?)
                 .tooltip("Sidemic")
                 .menu(&menu)
                 .show_menu_on_left_click(false)

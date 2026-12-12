@@ -39,6 +39,8 @@ pub enum Msg {
     Roster { ready: Vec<(String, String)>, chosen: Option<String>, active: Option<String> },
     /// Something the user must be told about the phone link (a switch happened, the chosen phone is missing).
     Notice { text: String, buttons: Vec<(String, String, String)> },
+    /// Windows' default recording (capture) device changed.
+    DefaultCapture(Option<String>),
 }
 
 /// How far the phone link has got, for the hints under the phone's name.
@@ -158,6 +160,9 @@ struct Core {
     /// The chosen phone a "not reachable" notice was last shown for, so it appears once per outage.
     notified_missing: Option<String>,
     last_menu: String,
+    default_capture: Option<String>,
+    last_source: Option<crate::TraySource>,
+    toast_limiter: ToastLimiter,
 }
 
 struct PhoneRow {
@@ -272,6 +277,9 @@ pub fn start(app: AppHandle, data_dir: PathBuf, phone_dir: PathBuf) -> Handle {
         known,
         notified_missing: None,
         last_menu: String::new(),
+        default_capture: wasapi::default_capture().ok().map(|(_, n)| n),
+        last_source: None,
+        toast_limiter: ToastLimiter::new(Duration::from_secs(10)),
     };
     thread::Builder::new().name("tpl-core".into()).spawn(move || core.run(rx)).unwrap();
     Handle { tx, snapshot }
@@ -451,6 +459,9 @@ impl Core {
             }
             Msg::Notice { text, buttons } => {
                 self.banner = Some(Banner { text, buttons, until: Some(Instant::now() + Duration::from_secs(120)) });
+            }
+            Msg::DefaultCapture(name) => {
+                self.default_capture = name;
             }
         }
     }
@@ -702,6 +713,21 @@ impl Core {
                 self.feed(Event::Keep);
             }
             "dismiss" => self.banner = None,
+            "fix_default_mic" => match wasapi::set_default_capture_cable() {
+                Ok(name) => {
+                    log::line(format!("default mic fixed: {name}"));
+                    self.default_capture = Some(name);
+                    self.last_json.clear();
+                }
+                Err(e) => {
+                    log::line(format!("default mic fix failed: {e}"));
+                    self.banner = Some(Banner {
+                        text: e,
+                        buttons: vec![("OK".into(), "dismiss".into(), String::new())],
+                        until: Some(Instant::now() + Duration::from_secs(30)),
+                    });
+                }
+            },
             "thats_wrong" => {
                 if let Some(id) = arg.and_then(|a| a.parse().ok()) {
                     self.feed(Event::ThatsWrong { decision_id: id });
@@ -809,11 +835,10 @@ impl Core {
             ));
             self.last_live = live.to_owned();
         }
-        let mic_why = if live == "laptop" && st.mic_mode != MicMode::Laptop {
-            if !connected { "The phone isn't connected".to_owned() } else { "Waiting for the phone's mic".to_owned() }
-        } else {
-            String::new()
-        };
+        let no_cable = self.mic.no_cable.load(Ordering::Relaxed);
+        let paused = self.settings.paused.is_some();
+        let (tray_source, mic_why) = tray_source_and_reason(paused, live, st.mic_mode, connected, no_cable, &hint);
+        let default_mic_wrong = default_mic_is_wrong(no_cable, self.default_capture.as_deref());
 
         let speaker = speaker_name(&self.speaker);
         let playing = st.phone_playing.then(|| {
@@ -877,7 +902,9 @@ impl Core {
             "mic": {
                 "mode": st.mic_mode, "live": live, "app": st.mic_users.first().map(|a| friendly_name(a)),
                 "level_db": level_db, "delay_ms": self.mic.delay_ms.load(Ordering::Relaxed) + phone_ms, "why": mic_why,
-                "no_cable": self.mic.no_cable.load(Ordering::Relaxed),
+                "no_cable": no_cable,
+                "default_mic": self.default_capture,
+                "default_mic_wrong": default_mic_wrong,
             },
             "audio": {
                 "mode": st.audio_mode, "on_speaker": st.phone_audio == Placement::Speaker, "available": st.a2dp_available,
@@ -893,9 +920,18 @@ impl Core {
         let text = state.to_string();
         if text != self.last_json {
             self.last_json = text;
-            let paused = self.settings.paused.is_some();
-            let tip = tooltip(connected, &hint, live, &playing, st.phone_audio);
-            crate::set_tray_tooltip(&self.app, &if paused { format!("{tip}\nPaused") } else { tip });
+            if self.last_source != Some(tray_source) {
+                crate::set_tray_icon(&self.app, tray_source);
+                if self.last_source.is_some() && self.toast_limiter.allow(Instant::now()) {
+                    let (title, body) = toast_for_source(tray_source, &mic_why);
+                    if let Err(e) = winrt::show_toast(title, &body) {
+                        log::line(format!("toast: {e}"));
+                    }
+                }
+                self.last_source = Some(tray_source);
+            }
+            let tip = tooltip(connected, &hint, tray_source, &mic_why, &playing, st.phone_audio);
+            crate::set_tray_tooltip(&self.app, &tip);
             crate::set_pause_label(&self.app, paused);
             let menu = json!([&phones.iter().map(|p| (&p.id, &p.label, p.ready, p.active)).collect::<Vec<_>>(), self.settings.auto_switch]).to_string();
             if menu != self.last_menu {
@@ -977,17 +1013,105 @@ fn refusal_hint(manufacturer: &str, what: &str) -> String {
     format!("The phone refused {what}. {fix}")
 }
 
-fn tooltip(connected: bool, hint: &str, live: &str, playing: &Option<String>, audio: Placement) -> String {
-    let mut t = String::from("Sidemic");
-    if !connected {
-        t += &format!("\n{hint}");
-        return t;
+struct ToastLimiter {
+    cooldown: Duration,
+    last_sent: Option<Instant>,
+}
+
+impl ToastLimiter {
+    fn new(cooldown: Duration) -> Self {
+        Self { cooldown, last_sent: None }
     }
-    if live != "off" {
-        t += &format!("\nMic: {live}");
+
+    fn allow(&mut self, now: Instant) -> bool {
+        if self.last_sent.is_some_and(|t| now.saturating_duration_since(t) < self.cooldown) {
+            return false;
+        }
+        self.last_sent = Some(now);
+        true
+    }
+}
+
+fn tray_source_and_reason(
+    paused: bool,
+    live: &str,
+    mic_mode: MicMode,
+    connected: bool,
+    no_cable: bool,
+    hint: &str,
+) -> (crate::TraySource, String) {
+    if paused {
+        let reason = if live == "laptop" { "Laptop mic used" } else { "Nothing moves automatically" };
+        return (crate::TraySource::Paused, reason.to_owned());
+    }
+    match live {
+        "phone" => {
+            let reason = if mic_mode == MicMode::Phone { "Pinned to phone" } else { "Phone mic (Auto)" };
+            (crate::TraySource::Phone, reason.to_owned())
+        }
+        "laptop" => {
+            let reason = if mic_mode == MicMode::Laptop {
+                "Set to laptop mic"
+            } else if !connected {
+                "The phone isn't connected"
+            } else {
+                "Waiting for the phone's mic"
+            };
+            (crate::TraySource::Laptop, reason.to_owned())
+        }
+        _ => {
+            let reason = if no_cable {
+                "VB-CABLE isn't available"
+            } else if !connected && !hint.is_empty() {
+                hint
+            } else {
+                "No app is listening"
+            };
+            (crate::TraySource::Off, reason.to_owned())
+        }
+    }
+}
+
+fn toast_for_source(source: crate::TraySource, reason: &str) -> (&'static str, String) {
+    let title = match source {
+        crate::TraySource::Phone => "Sidemic: Phone mic",
+        crate::TraySource::Laptop => "Sidemic: Laptop mic",
+        crate::TraySource::Off => "Sidemic: Mic off",
+        crate::TraySource::Paused => "Sidemic: Paused",
+    };
+    (title, reason.to_owned())
+}
+
+fn default_mic_is_wrong(no_cable: bool, default_capture: Option<&str>) -> bool {
+    !no_cable && default_capture.is_some_and(|n| !wasapi::is_cable_output(n))
+}
+
+fn tooltip(
+    connected: bool,
+    hint: &str,
+    source: crate::TraySource,
+    mic_reason: &str,
+    playing: &Option<String>,
+    audio: Placement,
+) -> String {
+    let source_name = match source {
+        crate::TraySource::Phone => "Phone",
+        crate::TraySource::Laptop => "Laptop",
+        crate::TraySource::Off => "Off",
+        crate::TraySource::Paused => "Paused",
+    };
+    let mut t = format!("Sidemic\nMic: {source_name} — {mic_reason}");
+    if !connected && !hint.is_empty() && hint != mic_reason {
+        t += &format!("\n{hint}");
     }
     if let Some(p) = playing {
         t += &format!("\n{p} on the {}", if audio == Placement::Speaker { "speaker" } else { "phone" });
+    }
+    // Windows NOTIFYICONDATAW.szTip is capped at 128 UTF-16 code units (127 + NUL).
+    if t.chars().count() > 127 {
+        let mut s: String = t.chars().take(126).collect();
+        s.push('…');
+        return s;
     }
     t
 }
@@ -1423,6 +1547,7 @@ fn laptop_thread(tx: Sender<Msg>) {
             .unwrap();
     }
     let mut media_stuck_logged = false;
+    let mut last_default_capture = wasapi::default_capture().ok().map(|(_, n)| n);
     loop {
         if debug && n % 4 == 0 {
             let rows = wasapi::default_render().and_then(|(d, _)| wasapi::session_debug(&d)).unwrap_or_default().join(", ");
@@ -1456,6 +1581,12 @@ fn laptop_thread(tx: Sender<Msg>) {
                 fg = (exe.clone(), is_game);
                 let _ = tx.send(Msg::Laptop(Event::Foreground { exe: exe.unwrap_or_default(), is_game }));
             }
+
+            let cur_default = wasapi::default_capture().ok().map(|(_, n)| n);
+            if cur_default != last_default_capture {
+                last_default_capture = cur_default.clone();
+                let _ = tx.send(Msg::DefaultCapture(cur_default));
+            }
         }
         n += 1;
         thread::sleep(Duration::from_millis(250));
@@ -1474,7 +1605,12 @@ fn diff(old: &mut BTreeSet<String>, new: BTreeSet<String>, tx: &Sender<Msg>, mk:
 
 #[cfg(test)]
 mod tests {
-    use super::{hint_for, refusal_hint, save_file, Settings, Strength};
+    use std::time::{Duration, Instant};
+
+    use super::{
+        default_mic_is_wrong, hint_for, refusal_hint, save_file, tooltip, tray_source_and_reason, MicMode, Settings,
+        Strength, ToastLimiter,
+    };
 
     #[test]
     fn save_file_replaces_the_whole_file_and_leaves_no_temp() {
@@ -1603,5 +1739,61 @@ mod tests {
         assert!(refusal_hint("Xiaomi", "media control").contains("USB debugging (Security settings)"));
         assert!(refusal_hint("OnePlus", "media control").contains("Disable permission monitoring"));
         assert!(refusal_hint("samsung", "media control").starts_with("The phone refused media control."));
+    }
+
+    #[test]
+    fn tray_source_and_reason_covers_all_four_sources() {
+        let (s, r) = tray_source_and_reason(false, "phone", MicMode::Auto, true, false, "");
+        assert_eq!(s, crate::TraySource::Phone);
+        assert_eq!(r, "Phone mic (Auto)");
+
+        let (s, r) = tray_source_and_reason(false, "phone", MicMode::Phone, true, false, "");
+        assert_eq!(s, crate::TraySource::Phone);
+        assert_eq!(r, "Pinned to phone");
+
+        let (s, r) = tray_source_and_reason(false, "laptop", MicMode::Auto, false, false, "Tap Wireless debugging");
+        assert_eq!(s, crate::TraySource::Laptop);
+        assert_eq!(r, "The phone isn't connected");
+
+        let (s, r) = tray_source_and_reason(false, "laptop", MicMode::Laptop, true, false, "");
+        assert_eq!(s, crate::TraySource::Laptop);
+        assert_eq!(r, "Set to laptop mic");
+
+        let (s, r) = tray_source_and_reason(false, "off", MicMode::Auto, true, false, "");
+        assert_eq!(s, crate::TraySource::Off);
+        assert_eq!(r, "No app is listening");
+
+        let (s, r) = tray_source_and_reason(true, "laptop", MicMode::Laptop, true, false, "");
+        assert_eq!(s, crate::TraySource::Paused);
+        assert_eq!(r, "Laptop mic used");
+    }
+
+    #[test]
+    fn tooltip_includes_source_and_reason_and_respects_windows_limit() {
+        let tip = tooltip(true, "", crate::TraySource::Phone, "Phone mic (Auto)", &None, Placement::Phone);
+        assert_eq!(tip, "Sidemic\nMic: Phone — Phone mic (Auto)");
+
+        let long_reason = "x".repeat(150);
+        let tip = tooltip(true, "", crate::TraySource::Off, &long_reason, &None, Placement::Phone);
+        assert!(tip.chars().count() <= 127, "tooltip too long: {}", tip.chars().count());
+        assert!(tip.ends_with('…'));
+    }
+
+    #[test]
+    fn toast_limiter_rate_limits_rapid_changes() {
+        let mut lim = ToastLimiter::new(Duration::from_secs(10));
+        let t0 = Instant::now();
+        assert!(lim.allow(t0));
+        assert!(!lim.allow(t0 + Duration::from_secs(2)));
+        assert!(!lim.allow(t0 + Duration::from_secs(9)));
+        assert!(lim.allow(t0 + Duration::from_secs(10)));
+    }
+
+    #[test]
+    fn default_mic_wrong_detects_non_cable_default() {
+        assert!(!default_mic_is_wrong(false, Some("CABLE Output (VB-Audio Virtual Cable)")));
+        assert!(default_mic_is_wrong(false, Some("Microphone Array (Realtek(R) Audio)")));
+        assert!(!default_mic_is_wrong(true, Some("Microphone Array (Realtek(R) Audio)")));
+        assert!(!default_mic_is_wrong(false, None));
     }
 }
