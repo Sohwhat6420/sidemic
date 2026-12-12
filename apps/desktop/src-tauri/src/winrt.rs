@@ -327,3 +327,50 @@ mod pick_tests {
         assert_eq!(h.pick(&["Galaxy S24", "POCO X6 Pro 5G"]), Some(1));
     }
 }
+
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+pub fn toast_xml(title: &str, body: &str) -> String {
+    format!(
+        "<toast><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>",
+        xml_escape(title),
+        xml_escape(body)
+    )
+}
+
+/// Shows a Windows toast notification (best effort; does nothing if the app's AUMID isn't registered).
+pub fn show_toast(title: &str, body: &str) -> Result<()> {
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+
+    let doc = XmlDocument::new()?;
+    doc.LoadXml(&HSTRING::from(toast_xml(title, body)))?;
+    let toast = ToastNotification::CreateToastNotification(&doc)?;
+    let notifier = ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from("com.truephonelink.desktop"))?;
+    notifier.Show(&toast)
+}
+
+#[cfg(test)]
+mod toast_tests {
+    use super::toast_xml;
+
+    #[test]
+    fn toast_xml_escapes_special_characters() {
+        let xml = toast_xml("Sidemic: Phone & Mic", "Using <Phone>'s \"mic\"");
+        assert!(xml.contains("Sidemic: Phone &amp; Mic"), "{xml}");
+        assert!(xml.contains("Using &lt;Phone&gt;&apos;s &quot;mic&quot;"), "{xml}");
+    }
+}

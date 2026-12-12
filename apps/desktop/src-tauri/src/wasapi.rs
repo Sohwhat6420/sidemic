@@ -70,6 +70,72 @@ pub fn default_render() -> Result<(IMMDevice, String)> {
     }
 }
 
+/// Windows' default recording (capture) device as `(device_id, friendly_name)`.
+pub fn default_capture() -> Result<(String, String)> {
+    unsafe {
+        let d = enumerator()?.GetDefaultAudioEndpoint(eCapture, eConsole)?;
+        let id = d.GetId()?.to_string()?;
+        let name = friendly_name(&d)?;
+        Ok((id, name))
+    }
+}
+
+/// Whether `name` is VB-CABLE's virtual microphone output that apps should listen to.
+pub fn is_cable_output(name: &str) -> bool {
+    name.contains("CABLE Output")
+}
+
+/// Sets VB-CABLE's "CABLE Output" as Windows' default recording device (for console, multimedia and
+/// communications roles) using `IPolicyConfig`. Returns the friendly name on success.
+pub fn set_default_capture_cable() -> std::result::Result<String, String> {
+    let (dev, name) = find(eCapture, is_cable_output).map_err(|e| format!("CABLE Output not found ({e})"))?;
+    let id = unsafe { dev.GetId().and_then(|p| p.to_string().map_err(Into::into)) }.map_err(|e| e.to_string())?;
+    set_default_endpoint(&id).map_err(|e| format!("Couldn't set default mic ({e})"))?;
+    Ok(name)
+}
+
+#[allow(non_snake_case)]
+fn set_default_endpoint(device_id: &str) -> Result<()> {
+    use windows::core::{GUID, HRESULT, PCWSTR};
+    // PolicyConfigClient (CLSID {870af99c-171d-4f9e-af0d-e63df40c2bc9})
+    // IPolicyConfig (IID {f8679f50-850a-41cf-9c72-430f290290c8})
+    const CLSID_POLICY_CONFIG: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+    const IID_IPOLICY_CONFIG: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
+
+    #[repr(C)]
+    struct IPolicyConfigVtbl {
+        // IUnknown
+        query_interface: unsafe extern "system" fn(*mut std::ffi::c_void, *const GUID, *mut *mut std::ffi::c_void) -> HRESULT,
+        add_ref: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
+        release: unsafe extern "system" fn(*mut std::ffi::c_void) -> u32,
+        // IPolicyConfig (methods 3..12 skipped)
+        _pad: [usize; 10],
+        // method 13: SetDefaultEndpoint(PCWSTR wszDeviceId, ERole eRole)
+        set_default_endpoint: unsafe extern "system" fn(*mut std::ffi::c_void, PCWSTR, ERole) -> HRESULT,
+    }
+
+    #[repr(C)]
+    struct IPolicyConfigRaw {
+        vtbl: *const IPolicyConfigVtbl,
+    }
+
+    let wide: Vec<u16> = device_id.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let unk: windows::core::IUnknown = CoCreateInstance(&CLSID_POLICY_CONFIG, None, CLSCTX_ALL)?;
+        let mut raw: *mut std::ffi::c_void = std::ptr::null_mut();
+        unk.query(&IID_IPOLICY_CONFIG, &mut raw).ok()?;
+        let ptr = raw as *mut IPolicyConfigRaw;
+        let res = (|| -> Result<()> {
+            for role in [eConsole, eMultimedia, eCommunications] {
+                ((*(*ptr).vtbl).set_default_endpoint)(ptr.cast(), PCWSTR(wide.as_ptr()), role).ok()?;
+            }
+            Ok(())
+        })();
+        ((*(*ptr).vtbl).release)(ptr.cast());
+        res
+    }
+}
+
 fn float_format(channels: u16) -> WAVEFORMATEXTENSIBLE {
     WAVEFORMATEXTENSIBLE {
         Format: WAVEFORMATEX {
