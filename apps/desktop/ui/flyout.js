@@ -51,13 +51,17 @@ start((s) => {
   const lines = [];
   const line = (ic, text, muted, action) =>
     `<div class="line">${icon(ic)}<div class="txt">${text}<div class="muted">${muted}</div></div>${action || ""}</div>`;
+  const nowLabel = s.paused ? "Paused" : s.mic.no_cable ? "Problem" : s.mic.live === "phone" ? "Phone" : s.mic.live === "laptop" ? "Laptop" : "Off";
+  if (!s.mic.no_cable && !s.mic.default_mic_wrong) {
+    lines.push(line("mic_20_regular", `Apps hear: CABLE Output (Sidemic) · now: ${nowLabel}`, ""));
+  }
   if (s.mic.no_cable) {
     lines.push(line("info_20_regular", "VB-CABLE isn't available",
       "Apps hear nothing until it is. Install VB-CABLE from vb-audio.com/Cable, or turn CABLE Input back on in Sound settings"));
   } else if (s.mic.default_mic_wrong) {
-    lines.push(line("info_20_regular", `Apps hear ${esc(s.mic.default_mic)}`,
-      "Windows' default mic isn't CABLE Output (Sidemic)",
-      `<span class="link" data-act="fix_default_mic">Fix default mic</span>`));
+    lines.push(line("info_20_regular", `Windows apps may be using ${esc(s.mic.default_mic)}, not Sidemic.`,
+      "CABLE Output (Sidemic's virtual mic) isn't Windows' default mic.",
+      `<button class="link" type="button" data-act="fix_default_mic">Use Sidemic for all apps</button>`));
   }
   if (s.paused) {
     lines.push(line("pause_20_regular", "Paused",

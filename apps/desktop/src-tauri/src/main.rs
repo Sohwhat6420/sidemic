@@ -296,6 +296,7 @@ pub enum TraySource {
     Laptop,
     Off,
     Paused,
+    Problem,
 }
 
 pub fn set_tray_icon(app: &AppHandle, source: TraySource) {
@@ -304,6 +305,7 @@ pub fn set_tray_icon(app: &AppHandle, source: TraySource) {
         TraySource::Laptop => include_bytes!("../icons/tray-laptop.png"),
         TraySource::Off => include_bytes!("../icons/tray-off.png"),
         TraySource::Paused => include_bytes!("../icons/tray-paused.png"),
+        TraySource::Problem => include_bytes!("../icons/tray-problem.png"),
     };
     let app2 = app.clone();
     let _ = app.run_on_main_thread(move || {

@@ -70,13 +70,26 @@ pub fn default_render() -> Result<(IMMDevice, String)> {
     }
 }
 
-/// Windows' default recording (capture) device as `(device_id, friendly_name)`.
+/// Windows' default recording (capture) device for console and communications roles.
+/// Returns `(device_id, friendly_name)` of the first role that isn't `CABLE Output`, or the
+/// console device if both are `CABLE Output`.
 pub fn default_capture() -> Result<(String, String)> {
     unsafe {
-        let d = enumerator()?.GetDefaultAudioEndpoint(eCapture, eConsole)?;
-        let id = d.GetId()?.to_string()?;
-        let name = friendly_name(&d)?;
-        Ok((id, name))
+        let enumr = enumerator()?;
+        let console = enumr.GetDefaultAudioEndpoint(eCapture, eConsole)?;
+        let console_id = console.GetId()?.to_string()?;
+        let console_name = friendly_name(&console)?;
+        if !is_cable_output(&console_name) {
+            return Ok((console_id, console_name));
+        }
+        if let Ok(comms) = enumr.GetDefaultAudioEndpoint(eCapture, eCommunications) {
+            let comms_id = comms.GetId()?.to_string()?;
+            let comms_name = friendly_name(&comms)?;
+            if !is_cable_output(&comms_name) {
+                return Ok((comms_id, comms_name));
+            }
+        }
+        Ok((console_id, console_name))
     }
 }
 
