@@ -1,7 +1,7 @@
 name: test
 
 # Actions minutes: Windows runners are billed at twice the Linux rate. Pull requests run Linux jobs only (the pure
-# policy crate, the session handshake and the voice chain); the full Windows test runs on pushes to main and by hand
+# policy, playout and pairing crates, the session handshake and the voice chain); the full Windows test runs on pushes to main and by hand
 # (Actions tab > test > Run workflow, on any branch). Changes that touch only docs or images skip CI.
 on:
   push:
@@ -28,8 +28,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: Smart auto scenarios
-        run: cargo test -p tpl-policy
+      - name: Smart auto scenarios, the mic playout buffer and QR pairing
+        run: cargo test -p tpl-policy -p tpl-playout -p tpl-pairing
 
   test:
     name: Smart auto, desktop and handshake (Windows)
@@ -51,7 +51,7 @@ jobs:
         shell: bash
         run: mkdir -p phone-server/out && touch phone-server/out/tpl-server.jar phone-server/out/libtpl_voice_jni.so
       - name: Smart auto scenarios, desktop unit tests and the session handshake
-        run: cargo test -p tpl-policy -p tpl-desktop -p tpl-auth
+        run: cargo test -p tpl-policy -p tpl-desktop -p tpl-auth -p tpl-playout -p tpl-pairing
 
   handshake:
     name: Session handshake, PC against the phone's Java (Linux)

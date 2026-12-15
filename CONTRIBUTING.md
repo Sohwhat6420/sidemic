@@ -23,10 +23,10 @@ cargo test -p tpl-policy -p tpl-desktop     # Smart auto and the desktop's unit 
 ```
 
 The first line puts empty stand-ins where the Tauri build script expects the phone files; the tests don't use
-them. On Linux too (the desktop crate is Windows-only; these two aren't):
+them. On Linux too (the desktop crate is Windows-only; these aren't):
 
 ```bash
-cargo test -p tpl-policy -p tpl-voice
+cargo test -p tpl-policy -p tpl-voice -p tpl-playout -p tpl-pairing   # Smart auto, voice chain, mic playout, QR pairing
 cargo test --release -p tpl-voice -- --include-ignored   # DeepFilterNet only builds its graph in release
 ```
 

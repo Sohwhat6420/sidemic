@@ -79,6 +79,20 @@ start((s) => {
   $("conn-ping").textContent = s.ping_ms != null ? `${s.ping_ms} ms` : "";
   $("conn-bt").textContent = s.audio.available ? `Bluetooth, to ${s.audio.speaker}` : "Bluetooth audio isn't available (is the phone paired with this laptop?)";
   $("conn-delay").textContent = s.mic.live === "phone" ? `${s.mic.delay_ms} ms` : "—";
+  // QR pairing. The SVG is made by the app (tpl-pairing), not from anything the phone sent.
+  const pr = s.pairing;
+  $("pair-sub").textContent = pr ? pr.text : "Once per phone: shows a QR code to scan in Wireless debugging, instead of typing adb pair";
+  $("pair-btn").textContent = !pr ? "Show code" : pr.done ? (pr.ok ? "Done" : "New code") : "Cancel";
+  $("pair-btn").dataset.act = !pr || (pr.done && !pr.ok) ? "pair_start" : "pair_cancel";
+  const qr = $("pair-qr");
+  if (pr && pr.svg) {
+    if (qr.dataset.svg !== pr.svg) { qr.innerHTML = pr.svg; qr.dataset.svg = pr.svg; }
+    qr.style.display = "flex";
+  } else {
+    qr.style.display = "none";
+    qr.innerHTML = "";
+    delete qr.dataset.svg;
+  }
   $("about-ver").textContent = `Version ${s.version}`;
   $("autostart").classList.toggle("on", s.autostart);
 });

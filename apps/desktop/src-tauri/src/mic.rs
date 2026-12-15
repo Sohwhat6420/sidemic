@@ -3,7 +3,6 @@
 //! can't be reached, so nobody ever hears silence. Choosing the source here means Windows' default mic and the
 //! apps' settings never change.
 
-use std::collections::VecDeque;
 use std::io::Read;
 use std::net::{Shutdown, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
@@ -15,6 +14,7 @@ use std::time::{Duration, Instant};
 use windows::Win32::Media::Audio::{eCapture, eRender};
 
 use tpl_auth::Channel;
+use tpl_playout::{Jitter, Playout, PER_MS, TARGET};
 
 use crate::adb::{mic_port, session_key, HANDSHAKE};
 use crate::echo;
@@ -59,70 +59,23 @@ const PHONE_RETRY: Duration = Duration::from_secs(1);
 /// and its screen-off bursts arrive about 190 ms apart, so 2 s is far outside normal.
 const PHONE_STALL: Duration = Duration::from_secs(2);
 
-const TARGET: usize = (RATE / 1000 * 40) as usize; // keep at least ~40 ms queued
-const MAX_TARGET: usize = (RATE / 1000 * 300) as usize; // never more than 300 ms, however late the Wi-Fi
-
-/// How much to keep queued so late audio never empties the cable: 40 ms, plus how late the link has been in the
-/// last 5 s.
-///
-/// Lateness, not the gap between arrivals, is what drains the queue. Some phones batch Wi-Fi traffic while the
-/// screen is off (a POCO X6 Pro on HyperOS delivered its mic in ~190 ms bursts, measured 17 Oct 2026), but each
-/// burst carries the audio for its whole gap, so steady bursts need no extra queue; only a burst that comes later
-/// than the others does. So: just before each arrival, note audio received minus time elapsed (where the queue
-/// bottoms out), and keep the spread of those low points over the last 5 s on top of the 40 ms.
-#[derive(Default)]
-struct Jitter {
-    start: Option<Instant>,
-    received: i64,
-    lows: VecDeque<(Instant, i64)>,
+/// The cable's own queue, in ms: how far ahead of Windows the loop keeps "CABLE Input" filled. 40 by default;
+/// `TPL_CABLE_MS` (10 to 80) overrides it for latency A/B tests on a real PC.
+fn cable_target() -> usize {
+    static MS: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *MS.get_or_init(|| cable_ms(std::env::var("TPL_CABLE_MS").ok().as_deref())) * PER_MS
 }
 
-impl Jitter {
-    /// Records `samples` arriving at `now`; returns the queue to keep, in samples.
-    fn arrived(&mut self, now: Instant, samples: usize) -> usize {
-        let start = *self.start.get_or_insert(now);
-        let elapsed = ((now - start).as_micros() as i64 * RATE as i64) / 1_000_000;
-        self.lows.push_back((now, self.received - elapsed));
-        self.received += samples as i64;
-        while self.lows.front().is_some_and(|(t, _)| now - *t > Duration::from_secs(5)) {
-            self.lows.pop_front();
-        }
-        let hi = self.lows.iter().map(|(_, x)| *x).max().unwrap_or(0);
-        let lo = self.lows.iter().map(|(_, x)| *x).min().unwrap_or(0);
-        (TARGET + (hi - lo) as usize).min(MAX_TARGET)
-    }
-}
-
-/// The playout side of `PhoneStream::take`, apart so it can be tested without a socket.
-fn play(q: &mut VecDeque<f32>, buffering: &mut bool, target: usize, n: usize, out: &mut Vec<f32>) {
-    if q.is_empty() && n > 0 {
-        *buffering = true;
-    }
-    if *buffering {
-        if q.len() < target {
-            return;
-        }
-        *buffering = false;
-    }
-    let fast = q.len() > target * 2;
-    let mut i = 0;
-    while out.len() < n {
-        let Some(s) = q.pop_front() else { break };
-        i += 1;
-        if fast && i % 200 == 0 {
-            continue;
-        }
-        out.push(s);
-    }
+fn cable_ms(v: Option<&str>) -> usize {
+    v.and_then(|v| v.trim().parse::<usize>().ok()).filter(|ms| (10..=80).contains(ms)).unwrap_or(40)
 }
 
 struct PhoneStream {
-    ring: Arc<Mutex<VecDeque<f32>>>,
+    /// The playout buffer (jitter sizing, clock-drift trim and catch-up in pauses: see tpl-playout).
+    ring: Arc<Mutex<Playout>>,
     alive: Arc<AtomicBool>,
     /// The queue to keep, in samples (see `Jitter`).
     target: Arc<AtomicUsize>,
-    /// Refilling to the target before playing again (at the start, and after running dry).
-    buffering: AtomicBool,
     sock: TcpStream,
 }
 
@@ -132,7 +85,7 @@ impl PhoneStream {
         let key = session_key().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotConnected, "no phone server session"))?;
         let sock = TcpStream::connect_timeout(&([127, 0, 0, 1], mic_port()).into(), Duration::from_millis(500))?;
         sock.set_nodelay(true)?;
-        let ring = Arc::new(Mutex::new(VecDeque::with_capacity(RATE as usize)));
+        let ring = Arc::new(Mutex::new(Playout::default()));
         let alive = Arc::new(AtomicBool::new(true));
         let target = Arc::new(AtomicUsize::new(TARGET));
         let (r, a, t, mut s) = (ring.clone(), alive.clone(), target.clone(), sock.try_clone()?);        thread::spawn(move || {
@@ -188,30 +141,27 @@ impl PhoneStream {
                             None => &samples,
                         };
                         let mut q = r.lock().unwrap();
-                        q.extend(arrived);
+                        q.push(arrived);
                         // Far more than a burst's worth queued (the link stalled and caught up): jump back.
                         if q.len() > target * 5 {
-                            let drop = q.len() - target;
-                            q.drain(..drop);
+                            q.jump_to(target);
                         }
                     }
                 }
             }
         });
-        Ok(PhoneStream { ring, alive, target, buffering: AtomicBool::new(true), sock })
+        Ok(PhoneStream { ring, alive, target, sock })
     }
 
     fn target(&self) -> usize {
         self.target.load(Ordering::Relaxed)
     }
 
-    /// Takes up to `n` samples, skipping one in 200 while the queue runs long (0.5 % faster, inaudible), so the
-    /// phone's and the laptop's clocks can't drift the delay upwards. After running dry it waits until the queue
-    /// is back up to the target, so a bursty link gives one short gap instead of a gap between every burst.
+    /// Takes up to `n` samples. After running dry it waits until the queue is back up to the target, so a bursty
+    /// link gives one short gap instead of a gap between every burst; otherwise it steers the queue's low point to
+    /// its set point (tpl-playout), so the phone's and the laptop's clocks can't drift the delay.
     fn take(&self, n: usize, out: &mut Vec<f32>) {
-        let mut buffering = self.buffering.load(Ordering::Relaxed);
-        play(&mut self.ring.lock().unwrap(), &mut buffering, self.target(), n, out);
-        self.buffering.store(buffering, Ordering::Relaxed);
+        self.ring.lock().unwrap().take(self.target(), n, out);
     }
 
     fn queued(&self) -> usize {
@@ -341,7 +291,7 @@ fn run(rx: Receiver<Route>, status: Arc<MicStatus>, events: Sender<String>) {
         // Fill the cable up to the target delay.
         let cable_ref = cable.as_ref().unwrap();
         let queued = cable_ref.queued() as usize;
-        let need = TARGET.saturating_sub(queued).min(cable_ref.free() as usize);
+        let need = cable_target().saturating_sub(queued).min(cable_ref.free() as usize);
         block.clear();
         if use_laptop {
             // A headset unplugged mid-call fails every read from then on: drop it and look for a mic again.
@@ -391,136 +341,15 @@ mod tests {
         assert_eq!(e.kind(), std::io::ErrorKind::NotConnected);
     }
 
-    /// Plays `secs` of a link that delivers `burst_ms` of audio every `burst_ms` (offset by a repeating
-    /// jitter pattern), pulling 5 ms every 5 ms like the cable loop. Returns the ms of audio that came up short
-    /// after the first second.
-    fn short_ms(burst_ms: u64, jitter_ms: &[u64], adaptive: bool, secs: u64) -> usize {
-        let per_ms = RATE as usize / 1000;
-        let start = Instant::now();
-        let mut jitter = Jitter::default();
-        let mut target = TARGET;
-        let (mut q, mut buffering, mut short) = (VecDeque::new(), true, 0);
-        let mut next_burst = 0u64;
-        let mut k = 0;
-        for ms in (0..secs * 1000).step_by(5) {
-            while next_burst <= ms {
-                let t = jitter.arrived(start + Duration::from_millis(next_burst), burst_ms as usize * per_ms);
-                if adaptive {
-                    target = t;
-                }
-                q.extend(std::iter::repeat(0.1f32).take(burst_ms as usize * per_ms));
-                next_burst += burst_ms + jitter_ms[k % jitter_ms.len()];
-                next_burst -= jitter_ms[(k + jitter_ms.len() - 1) % jitter_ms.len()];
-                k += 1;
-            }
-            let mut out = Vec::new();
-            play(&mut q, &mut buffering, target, 5 * per_ms, &mut out);
-            if ms >= 1000 {
-                short += 5 * per_ms - out.len();
-            }
-        }
-        short / per_ms
-    }
-
-    /// Replays a real arrival log ("ms since first chunk,bytes", one recv per line) through the playout logic,
-    /// pulling 5 ms every 5 ms. Returns (ms of audio short after the first second, final target in ms).
-    fn replay(log: &str, adaptive: bool) -> (usize, usize) {
-        let per_ms = RATE as usize / 1000;
-        let arrivals: Vec<(u64, usize)> = log
-            .lines()
-            .filter_map(|l| l.split_once(','))
-            .map(|(t, b)| (t.trim().parse().unwrap(), b.trim().parse().unwrap()))
-            .collect();
-        let start = Instant::now();
-        let (mut jitter, mut q, mut buffering, mut short) = (Jitter::default(), VecDeque::new(), true, 0);
-        let mut target = TARGET;
-        let mut next = arrivals.iter().peekable();
-        let end = arrivals.last().unwrap().0;
-        for ms in (0..end).step_by(5) {
-            while let Some(&&(t, bytes)) = next.peek().filter(|(t, _)| *t <= ms) {
-                next.next();
-                let t = jitter.arrived(start + Duration::from_millis(t), bytes / 2);
-                if adaptive {
-                    target = t;
-                }
-                q.extend(std::iter::repeat(0.1f32).take(bytes / 2));
-            }
-            let mut out = Vec::new();
-            // The old code: start at 40 ms, then play whatever is there.
-            play(&mut q, &mut buffering, if adaptive { target } else if ms == 0 { TARGET } else { 0 }, 5 * per_ms, &mut out);
-            if ms >= 1000 {
-                short += 5 * per_ms - out.len();
-            }
-        }
-        (short / per_ms, target / per_ms)
-    }
+    // The jitter sizing and playout tests, with the recorded POCO arrival logs, are in crates/playout.
 
     #[test]
-    fn real_poco_screen_off_arrivals_play_without_gaps() {
-        // Measured 17 Oct 2026: POCO X6 Pro, HyperOS 2, screen off, 19 s: 46 gaps over 100 ms, the longest 201 ms.
-        let log = include_str!("fixtures/poco-screen-off-mic-arrivals.csv");
-        let (short, target) = replay(log, true);
-        let (old, _) = replay(log, false);
-        eprintln!("screen off: adaptive {short} ms short (queue {target} ms); fixed 40 ms queue {old} ms short");
-        assert!(short <= 10, "{short} ms short");
-        assert!(old > short);
-        assert!(target <= 240);
-    }
-
-    #[test]
-    fn real_poco_screen_on_arrivals_stay_at_40_ms() {
-        let log = include_str!("fixtures/poco-screen-on-mic-arrivals.csv");
-        let (short, target) = replay(log, true);
-        eprintln!("screen on: {short} ms short, queue {target} ms");
-        assert_eq!(short, 0);
-        assert!(target <= 80, "{target}");
-    }
-
-    #[test]
-    fn a_smooth_link_keeps_the_40_ms_queue() {
-        let mut j = Jitter::default();
-        let t0 = Instant::now();
-        let mut target = 0;
-        for i in 0..500 {
-            target = j.arrived(t0 + Duration::from_millis(i * 10), 480);
+    fn the_cable_queue_override_takes_only_10_to_80_ms() {
+        assert_eq!(cable_ms(None), 40);
+        assert_eq!(cable_ms(Some("20")), 20);
+        assert_eq!(cable_ms(Some(" 10 ")), 10);
+        for bad in ["5", "81", "-1", "twenty", ""] {
+            assert_eq!(cable_ms(Some(bad)), 40, "{bad}");
         }
-        assert_eq!(target, TARGET);
-    }
-
-    #[test]
-    fn steady_bursts_cost_nothing_and_a_late_one_grows_the_queue_for_5_s() {
-        let per_ms = RATE as usize / 1000;
-        let mut j = Jitter::default();
-        let t0 = Instant::now();
-        // 190 ms bursts, each carrying 190 ms of audio: no extra queue needed.
-        let mut target = 0;
-        for i in 0..20 {
-            target = j.arrived(t0 + Duration::from_millis(i * 190), 190 * per_ms);
-        }
-        assert_eq!(target, TARGET);
-        // One burst 100 ms late: the queue grows by that much at once...
-        let grown = j.arrived(t0 + Duration::from_millis(20 * 190 + 100), 190 * per_ms);
-        assert_eq!(grown, TARGET + 100 * per_ms);
-        // ...and shrinks back once it is 5 s old.
-        let mut t = 21 * 190 + 100;
-        while t < 21 * 190 + 100 + 5200 {
-            target = j.arrived(t0 + Duration::from_millis(t), 190 * per_ms);
-            t += 190;
-        }
-        assert_eq!(target, TARGET);
-        // A 2 s stall is capped.
-        assert_eq!(j.arrived(t0 + Duration::from_millis(t + 2000), 190 * per_ms), MAX_TARGET);
-    }
-
-    #[test]
-    fn synthetic_late_bursts_are_mostly_covered() {
-        // The POCO X6 Pro with its screen off: ~180 ms bursts, arriving up to 40 ms early or late.
-        let pattern = [0, 30, 10, 40, 0, 20];
-        // The first late burst in a while still costs a few ms; after that the queue covers it.
-        let new = short_ms(180, &pattern, true, 20);
-        // The fixed 40 ms queue it replaces came up short whenever a burst arrived late.
-        let old = short_ms(180, &pattern, false, 20);
-        eprintln!("synthetic bursts: adaptive {new} ms short, fixed 40 ms queue {old} ms short, in 19 s");
-        assert!(new * 2 < old, "{new} vs {old}");
     }
 }
