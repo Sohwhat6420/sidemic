@@ -5,9 +5,19 @@ lists its SHA-256.
 
 ## [Unreleased]
 
-Work towards v0.2 (branch `v0.2-work`, stacked on 1.0.1). Not tested on a phone or a Windows PC yet.
+Planned (see the README's Roadmap): a code-signed installer, a home-screen control panel on the phone, an
+optional companion app, a Bluetooth-tethering fallback and reverse audio.
+
+## [1.1.0] - 2026-12-18
+
+The first tagged 1.x release. It carries 1.0.0 and 1.0.1 below (never tagged on their own), the new playout
+buffer, QR pairing, and a tray that shows which mic Windows apps are hearing.
 
 ### Added
+- **The tray icon shows the mic source**: Phone, Laptop, Off, Paused, or Problem (red) when VB-CABLE is missing.
+  The tooltip says which and why.
+- **A toast when an app is listening and the mic moves** between the phone and the laptop, at most one every
+  10 seconds. Turning the mic off or pausing makes no toast.
 - **Pair a phone by QR code** from the Connection page, instead of typing `adb pair` (`crates/pairing`). The code
   lasts 2 minutes; the page says whether it paired, the code was refused, or the phone couldn't be reached.
 - `TPL_CABLE_MS` (10 to 80, default 40): the cable's own queue, for latency A/B tests.
@@ -18,9 +28,9 @@ Work towards v0.2 (branch `v0.2-work`, stacked on 1.0.1). Not tested on a phone 
   skipping one sample in 200, which clicked, never slowed down for a slow phone clock, and left a queue up to twice
   the target alone. On the recorded POCO arrivals: screen-on median queue 60 → 41 ms with no gaps (50 ms short
   before); screen off 392 → 209 ms.
-
-Planned (see the README's Roadmap): a code-signed installer, a home-screen control panel on the phone, an
-optional companion app, a Bluetooth-tethering fallback and reverse audio.
+- **The flyout says what apps hear**: "Apps hear: CABLE Output (Sidemic) · now: <state>". When Windows' default
+  mic, or its default communications mic, isn't CABLE Output, it warns "Windows apps may be using <device>, not
+  Sidemic." and offers a **Use Sidemic for all apps** button. Sidemic changes the default only when you press it.
 
 ## [1.0.1] - 2026-11-13
 
@@ -131,7 +141,8 @@ The first tagged version: the app as it has run on the author's laptop since 27 
 - **15–16 Oct:** Pause/Resume, one-click Undo, a week-long live run, and the efficiency pass from about 800 MB and
   a busy core down to about 9 MB idle.
 
-[Unreleased]: https://github.com/Sohwhat6420/sidemic/compare/v1.0.1...HEAD
+[Unreleased]: https://github.com/Sohwhat6420/sidemic/compare/v1.1.0...HEAD
+[1.1.0]: https://github.com/Sohwhat6420/sidemic/releases/tag/v1.1.0
 [1.0.1]: https://github.com/Sohwhat6420/sidemic/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Sohwhat6420/sidemic/compare/v0.1.0...v1.0.0
 [0.1.0]: https://github.com/Sohwhat6420/sidemic/releases/tag/v0.1.0
