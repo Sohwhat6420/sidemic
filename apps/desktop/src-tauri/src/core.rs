@@ -925,7 +925,12 @@ impl Core {
             self.last_json = text;
             if self.last_source != Some(tray_source) {
                 crate::set_tray_icon(&self.app, tray_source);
-                if self.last_source.is_some() && self.toast_limiter.allow(Instant::now()) {
+                let listening_switch = matches!(
+                    (self.last_source, tray_source),
+                    (Some(crate::TraySource::Phone), crate::TraySource::Laptop)
+                        | (Some(crate::TraySource::Laptop), crate::TraySource::Phone)
+                );
+                if listening_switch && self.toast_limiter.allow(Instant::now()) {
                     let (title, body) = toast_for_source(tray_source, &mic_why);
                     if let Err(e) = winrt::show_toast(title, &body) {
                         log::line(format!("toast: {e}"));
@@ -1063,9 +1068,10 @@ fn tray_source_and_reason(
             (crate::TraySource::Laptop, reason.to_owned())
         }
         _ => {
-            let reason = if no_cable {
-                "VB-CABLE isn't available"
-            } else if !connected && !hint.is_empty() {
+            if no_cable {
+                return (crate::TraySource::Problem, "VB-CABLE isn't available".to_owned());
+            }
+            let reason = if !connected && !hint.is_empty() {
                 hint
             } else {
                 "No app is listening"
@@ -1081,6 +1087,7 @@ fn toast_for_source(source: crate::TraySource, reason: &str) -> (&'static str, S
         crate::TraySource::Laptop => "Sidemic: Laptop mic",
         crate::TraySource::Off => "Sidemic: Mic off",
         crate::TraySource::Paused => "Sidemic: Paused",
+        crate::TraySource::Problem => "Sidemic: Mic problem",
     };
     (title, reason.to_owned())
 }
@@ -1102,6 +1109,7 @@ fn tooltip(
         crate::TraySource::Laptop => "Laptop",
         crate::TraySource::Off => "Off",
         crate::TraySource::Paused => "Paused",
+        crate::TraySource::Problem => "Problem",
     };
     let mut t = format!("Sidemic\nMic: {source_name} — {mic_reason}");
     if !connected && !hint.is_empty() && hint != mic_reason {
