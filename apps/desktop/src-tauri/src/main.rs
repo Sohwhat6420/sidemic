@@ -11,6 +11,7 @@ mod hang;
 mod legacy;
 mod log;
 mod mic;
+mod pairing;
 mod phone;
 mod probe;
 mod wasapi;

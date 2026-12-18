@@ -5,6 +5,20 @@ lists its SHA-256.
 
 ## [Unreleased]
 
+Work towards v0.2 (branch `v0.2-work`, stacked on 1.0.1). Not tested on a phone or a Windows PC yet.
+
+### Added
+- **Pair a phone by QR code** from the Connection page, instead of typing `adb pair` (`crates/pairing`). The code
+  lasts 2 minutes; the page says whether it paired, the code was refused, or the phone couldn't be reached.
+- `TPL_CABLE_MS` (10 to 80, default 40): the cable's own queue, for latency A/B tests.
+
+### Changed
+- **The phone mic's playout buffer** (`crates/playout`) steers the queue's low point to 20 ms by resampling up to
+  0.5 % (2 % while far above), and catches up by dropping near-silent 2 ms blocks between words. It replaces
+  skipping one sample in 200, which clicked, never slowed down for a slow phone clock, and left a queue up to twice
+  the target alone. On the recorded POCO arrivals: screen-on median queue 60 → 41 ms with no gaps (50 ms short
+  before); screen off 392 → 209 ms.
+
 Planned (see the README's Roadmap): a code-signed installer, a home-screen control panel on the phone, an
 optional companion app, a Bluetooth-tethering fallback and reverse audio.
 
